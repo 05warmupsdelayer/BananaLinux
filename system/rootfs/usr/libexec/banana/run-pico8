@@ -1,12 +1,94 @@
-
 #!/bin/sh
 
 DIR=/data/roms/pico-8
-WRAPPER_DIR="$DIR/bin"
+DATA=/data/banana/pico-8
+WRAPPER_DIR="$DATA/bin"
+
+# Keep PICO-8's user data under BananaOS, separate from the ROM directory.
+# Migrate the previous no-hyphen data directory if it exists.
+OLD_DATA=/data/banana/pico8
+if [ -d "$OLD_DATA" ] && [ ! -e "$DATA" ]; then
+    mv "$OLD_DATA" "$DATA"
+else
+    mkdir -p "$DATA"
+    if [ -d "$OLD_DATA" ]; then
+        cp -an "$OLD_DATA"/. "$DATA"/
+    fi
+fi
+
+# Move cartridge files out of the old carts directory into the ROM directory.
+# Do not overwrite a cartridge that is already present at the destination.
+if [ -d "$DIR/carts" ]; then
+    find "$DIR/carts" -type f \( -name '*.p8' -o -name '*.p8.png' \) -print |
+    while IFS= read -r cart; do
+        name=${cart##*/}
+        if [ ! -e "$DIR/$name" ]; then
+            mv "$cart" "$DIR/$name"
+        fi
+    done
+fi
+
+# Keep only the PICO-8 runtime, data file, config and cartridges in the ROM dir.
+for item in "$DIR"/* "$DIR"/.[!.]* "$DIR"/..?*; do
+    [ -e "$item" ] || [ -L "$item" ] || continue
+    name=${item##*/}
+    case "$name" in
+        pico8_64|pico8.dat|config.txt|*.p8|*.p8.png)
+            ;;
+        *)
+            if [ -e "$DATA/$name" ] || [ -L "$DATA/$name" ]; then
+                # Merge existing directories without overwriting user data.
+                if [ -d "$item" ] && [ -d "$DATA/$name" ]; then
+                    cp -an "$item"/. "$DATA/$name"/
+                    rm -rf "$item"
+                fi
+            else
+                mv "$item" "$DATA/$name"
+            fi
+            ;;
+    esac
+done
+
+# Create the standard PICO-8 data directories in the BananaOS data location.
+mkdir -p "$WRAPPER_DIR" "$DATA/carts" "$DATA/cdata" "$DATA/backup" \
+    "$DATA/b" "$DATA/cstore" "$DATA/plates" "$DATA/desktop"
+
+# Ensure config.txt physically lives in the ROM directory. PICO-8 reads it
+# from -home, so expose it there through a symlink.
+if [ ! -e "$DIR/config.txt" ] && [ -f "$DATA/config.txt" ]; then
+    mv "$DATA/config.txt" "$DIR/config.txt"
+fi
+if [ ! -e "$DIR/config.txt" ]; then
+    : > "$DIR/config.txt"
+fi
+
+# Point PICO-8's cartridge root and cdata storage at their required locations.
+awk '
+BEGIN { root = 0; cdata = 0 }
+ /^[[:space:]]*root_path[[:space:]]/ {
+    print "root_path /data/roms/pico-8"
+    root = 1
+    next
+}
+ /^[[:space:]]*cdata_path[[:space:]]/ {
+    print "cdata_path /data/banana/pico-8/cdata"
+    cdata = 1
+    next
+}
+{ print }
+END {
+    if (!root) print "root_path /data/roms/pico-8"
+    if (!cdata) print "cdata_path /data/banana/pico-8/cdata"
+}
+' "$DIR/config.txt" > "$DATA/config.txt.tmp"
+cat "$DATA/config.txt.tmp" > "$DIR/config.txt"
+rm -f "$DATA/config.txt.tmp"
+
+# PICO-8 uses -home for config and user data. The symlink keeps the real
+# config file in the ROM directory while all other home data stays in DATA.
+ln -sf "$DIR/config.txt" "$DATA/config.txt"
 
 # Create wget-to-curl wrapper for HTTPS downloads.
-mkdir -p "$WRAPPER_DIR"
-
 cat > "$WRAPPER_DIR/wget" <<'EOF'
 #!/bin/sh
 
@@ -56,15 +138,16 @@ chmod +x "$WRAPPER_DIR/wget"
 # Make PICO-8 use the curl wrapper.
 export PATH="$WRAPPER_DIR:$PATH"
 
-# Original BananaOS environment.
-export HOME="$DIR"
+# Keep PICO-8's home data separate from the ROM directory.
+export HOME="$DATA"
 export SDL_VIDEODRIVER=kmsdrm
 export SDL_AUDIODRIVER=alsa
 
-# Launch PICO-8.
+# Launch PICO-8 with cartridges in the ROM directory.
 "$DIR/pico8_64" \
-    -home "$DIR" \
+    -home "$DATA" \
     -root_path "$DIR" \
+    -desktop "$DATA/desktop" \
     -joystick 0 \
     -splore &
 
